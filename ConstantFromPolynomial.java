@@ -1,50 +1,154 @@
+import java.io.IOException;
 import java.math.BigInteger;
-import java.nio.file.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
 public class ConstantFromPolynomial {
-    static BigInteger parse(String v, int base) {
-        return new BigInteger(v, base);
-    }
-    static BigInteger[] multiplyRoot(BigInteger[] coeffs, BigInteger root) {
-        BigInteger[] newCoeff = new BigInteger[coeffs.length + 1];
-        for (int i = 0; i < newCoeff.length; i++) newCoeff[i] = BigInteger.ZERO;
+    public record Point(BigInteger x, BigInteger y) {}
 
-        for (int i = 0; i < coeffs.length; i++) {
-            newCoeff[i + 1] = newCoeff[i + 1].add(coeffs[i]);
-            newCoeff[i] = newCoeff[i].subtract(coeffs[i].multiply(root));
+    static class Polynomial {
+        private final BigInteger[] coeffs;
+
+        public Polynomial(BigInteger constant) {
+            this.coeffs = new BigInteger[]{constant};
         }
-        return newCoeff;
-    }
-    static String polyToString(BigInteger[] coeffs) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = coeffs.length - 1; i >= 0; i--) {
-            BigInteger c = coeffs[i];
-            if (c.equals(BigInteger.ZERO)) continue;
-            if (sb.length() > 0) sb.append(c.signum() >= 0 ? " + " : " - ");
-            else if (c.signum() < 0) sb.append("-");
-            sb.append(c.abs());
-            if (i > 0) sb.append("*x");
-            if (i > 1) sb.append("^").append(i);
+
+        private Polynomial(BigInteger[] coeffs) {
+            this.coeffs = coeffs;
         }
-        return sb.toString();
+
+        public static Polynomial fromRoot(BigInteger c) {
+            return new Polynomial(new BigInteger[]{c.negate(), BigInteger.ONE});
+        }
+
+        public Polynomial multiply(Polynomial other) {
+            int newDegree = (this.coeffs.length - 1) + (other.coeffs.length - 1);
+            BigInteger[] newCoeffs = new BigInteger[newDegree + 1];
+            Arrays.fill(newCoeffs, BigInteger.ZERO);
+
+            for (int i = 0; i < this.coeffs.length; i++) {
+                for (int j = 0; j < other.coeffs.length; j++) {
+                    newCoeffs[i + j] = newCoeffs[i + j].add(this.coeffs[i].multiply(other.coeffs[j]));
+                }
+            }
+            return new Polynomial(newCoeffs);
+        }
+
+        public Polynomial multiply(BigInteger scalar) {
+            BigInteger[] newCoeffs = new BigInteger[this.coeffs.length];
+            for (int i = 0; i < this.coeffs.length; i++) {
+                newCoeffs[i] = this.coeffs[i].multiply(scalar);
+            }
+            return new Polynomial(newCoeffs);
+        }
+
+        public Polynomial divide(BigInteger scalar) {
+            BigInteger[] newCoeffs = new BigInteger[this.coeffs.length];
+            for (int i = 0; i < this.coeffs.length; i++) {
+                newCoeffs[i] = this.coeffs[i].divide(scalar);
+            }
+            return new Polynomial(newCoeffs);
+        }
+
+        public Polynomial add(Polynomial other) {
+            int newLength = Math.max(this.coeffs.length, other.coeffs.length);
+            BigInteger[] newCoeffs = new BigInteger[newLength];
+
+            for (int i = 0; i < newLength; i++) {
+                BigInteger thisCoeff = (i < this.coeffs.length) ? this.coeffs[i] : BigInteger.ZERO;
+                BigInteger otherCoeff = (i < other.coeffs.length) ? other.coeffs[i] : BigInteger.ZERO;
+                newCoeffs[i] = thisCoeff.add(otherCoeff);
+            }
+            return new Polynomial(newCoeffs);
+        }
+
+        public BigInteger[] getCoefficients() {
+            return coeffs;
+        }
     }
 
-    public static void main(String[] args) throws Exception {
-        String json = Files.readString(Path.of("input.json"));
-        int n = Integer.parseInt(json.replaceAll("(?s).*\"n\"\\s*:\\s*(\\d+).*", "$1"));
-        int k = Integer.parseInt(json.replaceAll("(?s).*\"k\"\\s*:\\s*(\\d+).*", "$1"));
-        BigInteger[] coeffs = new BigInteger[1];
-        coeffs[0] = BigInteger.ONE;
-        for (int i = 1; i <= n; i++) {
-            String block = json.replaceAll("(?s).*\"" + i + "\"\\s*:\\s*\\{([^}]*)}.*", "$1");
-            int base = Integer.parseInt(block.replaceAll("(?s).*\"base\"\\s*:\\s*\"?(\\d+)\"?.*", "$1"));
-            String val = block.replaceAll("(?s).*\"value\"\\s*:\\s*\"?([0-9a-zA-Z]+)\"?.*", "$1");
-            BigInteger root = parse(val, base);
-            coeffs = multiplyRoot(coeffs, root);
-        }
-        for (int i = 0; i < coeffs.length; i++) coeffs[i] = coeffs[i].multiply(BigInteger.valueOf(k));
+    public static void main(String[] args) {
+        String fileName = "input.json";
+        try {
+            String content = Files.readString(Path.of(fileName));
+            int n = parseJsonValue(content, "n");
+            int k = parseJsonValue(content, "k");
+            
+            List<Point> allPoints = parseJsonPoints(content, n);
 
-        System.out.println("Expanded polynomial P(x) =");
-        System.out.println(polyToString(coeffs));
-        System.out.println("\nConstant term c = " + coeffs[0]);
+            if (allPoints.size() < k) {
+                System.err.println("Error: Not enough data points to perform interpolation.");
+                return;
+            }
+            List<Point> selectedPoints = allPoints.subList(0, k);
+
+            Polynomial finalPolynomial = performLagrangeInterpolation(selectedPoints);
+            
+            // Print only the final constant value
+            System.out.println(finalPolynomial.getCoefficients()[0]);
+
+        } catch (IOException e) {
+            System.err.println("Error reading file: " + fileName);
+        } catch (Exception e) {
+            System.err.println("An error occurred during processing: " + e.getMessage());
+        }
+    }
+
+    private static Polynomial performLagrangeInterpolation(List<Point> points) {
+        Polynomial totalPolynomial = new Polynomial(BigInteger.ZERO);
+
+        for (int i = 0; i < points.size(); i++) {
+            Point currentPoint = points.get(i);
+            Polynomial basisPolynomial = new Polynomial(BigInteger.ONE);
+            BigInteger denominator = BigInteger.ONE;
+            for (int j = 0; j < points.size(); j++) {
+                if (i == j) continue;
+                Point otherPoint = points.get(j);
+                basisPolynomial = basisPolynomial.multiply(Polynomial.fromRoot(otherPoint.x()));
+                denominator = denominator.multiply(currentPoint.x().subtract(otherPoint.x()));
+            }
+            Polynomial term = basisPolynomial.multiply(currentPoint.y()).divide(denominator);
+            totalPolynomial = totalPolynomial.add(term);
+        }
+        return totalPolynomial;
+    }
+
+    private static int parseJsonValue(String json, String key) {
+        Pattern pattern = Pattern.compile("\"" + key + "\"\\s*:\\s*(\\d+)");
+        Matcher matcher = pattern.matcher(json);
+        if (matcher.find()) {
+            return Integer.parseInt(matcher.group(1));
+        }
+        throw new RuntimeException("Key '" + key + "' not found in JSON.");
+    }
+    
+    private static List<Point> parseJsonPoints(String json, int numPoints) {
+        List<Point> points = new ArrayList<>();
+        for (int i = 1; i <= numPoints; i++) {
+            String key = String.valueOf(i);
+            Pattern blockPattern = Pattern.compile("\"" + key + "\"\\s*:\\s*\\{([^}]+)\\}");
+            Matcher blockMatcher = blockPattern.matcher(json);
+
+            if (blockMatcher.find()) {
+                String block = blockMatcher.group(1);
+                Pattern basePattern = Pattern.compile("\"base\"\\s*:\\s*\"?(\\d+)\"?");
+                Pattern valuePattern = Pattern.compile("\"value\"\\s*:\\s*\"([a-zA-Z0-9]+)\"");
+
+                Matcher baseMatcher = basePattern.matcher(block);
+                Matcher valueMatcher = valuePattern.matcher(block);
+
+                if (baseMatcher.find() && valueMatcher.find()) {
+                    int base = Integer.parseInt(baseMatcher.group(1));
+                    String valueStr = valueMatcher.group(1);
+                    points.add(new Point(BigInteger.valueOf(i), new BigInteger(valueStr, base)));
+                }
+            }
+        }
+        return points;
     }
 }
